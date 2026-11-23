@@ -538,19 +538,21 @@ function calculateSentiment(candles,ticker) {
 
   const fourHourCandles=aggregateFourHourCandles(candles);
 
-  if(fourHourCandles.length<30) {
-    throw new Error("Not enough completed 4 hour candles for moving averages. At least 30 are needed.");
+  if(fourHourCandles.length<55) {
+    throw new Error("Not enough completed 4 hour candles for moving averages. At least 55 are needed.");
   }
 
-  const ma7Candles=fourHourCandles.slice(-7);
-  const ma30Candles=fourHourCandles.slice(-30);
-  const ma7=mean(ma7Candles.map(c=>c.close));
-  const ma30=mean(ma30Candles.map(c=>c.close));
-  const ma7Diff=(latest.close/ma7-1)*100;
-  const ma30Diff=(latest.close/ma30-1)*100;
+  const ma20Candles=fourHourCandles.slice(-20);
+  const ma55Candles=fourHourCandles.slice(-55);
+
+  const ma20=mean(ma20Candles.map(c=>c.close));
+  const ma55=mean(ma55Candles.map(c=>c.close));
+
+  const ma20Diff=(latest.close/ma20-1)*100;
+  const ma55Diff=(latest.close/ma55-1)*100;
 
   const averagesScore=clamp(
-    50+25*Math.tanh(ma7Diff/8)+25*Math.tanh(ma30Diff/12),
+    50+25*Math.tanh(ma20Diff/8)+25*Math.tanh(ma55Diff/12),
     0,
     100
   );
