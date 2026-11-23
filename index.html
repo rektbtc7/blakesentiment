@@ -343,11 +343,11 @@ const CONFIG = {
   api:"/api/candles",
   refreshMs:3600000,
   weights:{
-    momentum:0.15,
-    volatility:0.20,
-    volume:0.15,
+    momentum:0.10,
+    volatility:0.10,
+    volume:0.20,
     averages:0.25,
-    drawdown:0.25
+    drawdown:0.35
   },
   storageKey:"blake_sentiment_v1"
 };
@@ -443,6 +443,34 @@ function returnsVolatility(candles) {
   return stdDev(returns);
 }
 
+function aggregateFourHourCandles(candles) {
+  const interval=4*60*60*1000;
+  const groups=new Map();
+
+  candles.forEach(c=>{
+    const bucket=Math.floor(c.time/interval)*interval;
+    if(!groups.has(bucket)) groups.set(bucket,[]);
+    groups.get(bucket).push(c);
+  });
+
+  return [...groups.entries()]
+    .filter(([time,items])=>{
+      items.sort((a,b)=>a.time-b.time);
+      return items.length===4 &&
+        items[0].time===time &&
+        items[3].time===time+3*60*60*1000;
+    })
+    .map(([time,items])=>({
+      time,
+      open:items[0].open,
+      high:Math.max(...items.map(c=>c.high)),
+      low:Math.min(...items.map(c=>c.low)),
+      close:items[items.length-1].close,
+      volume:items.reduce((sum,c)=>sum+c.volume,0)
+    }))
+    .sort((a,b)=>a.time-b.time);
+}
+
 function calculateSentiment(candles,ticker) {
   const latest=candles[candles.length-1];
   const now=latest.time;
@@ -508,8 +536,16 @@ function calculateSentiment(candles,ticker) {
     100
   );
 
-  const ma7=mean(last7.map(c=>c.close));
-  const ma30=mean(last30.map(c=>c.close));
+  const fourHourCandles=aggregateFourHourCandles(candles);
+
+  if(fourHourCandles.length<30) {
+    throw new Error("Not enough completed 4 hour candles for moving averages. At least 30 are needed.");
+  }
+
+  const ma7Candles=fourHourCandles.slice(-7);
+  const ma30Candles=fourHourCandles.slice(-30);
+  const ma7=mean(ma7Candles.map(c=>c.close));
+  const ma30=mean(ma30Candles.map(c=>c.close));
   const ma7Diff=(latest.close/ma7-1)*100;
   const ma30Diff=(latest.close/ma30-1)*100;
 
