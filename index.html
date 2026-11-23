@@ -343,11 +343,10 @@ const CONFIG = {
   api:"/api/candles",
   refreshMs:3600000,
   weights:{
-    momentum:0.10,
-    volatility:0.10,
-    volume:0.20,
+    momentum:0.05,
+    volume:0.30,
     averages:0.25,
-    drawdown:0.35
+    drawdown:0.40
   },
   storageKey:"blake_sentiment_v1"
 };
@@ -357,12 +356,6 @@ const clamp = (n,min,max) => Math.max(min,Math.min(max,n));
 const mean = values => values.length
   ? values.reduce((a,b)=>a+b,0)/values.length
   : 0;
-
-function stdDev(values) {
-  if(values.length<2) return 0;
-  const avg=mean(values);
-  return Math.sqrt(mean(values.map(v=>(v-avg)**2)));
-}
 
 function classify(score) {
   if(score<=20) return "EXTREME FEAR";
@@ -428,21 +421,6 @@ function normalizeCandles(payload) {
   return [...unique.values()];
 }
 
-function percentileRank(value,samples) {
-  if(!samples.length) return 0.5;
-  return samples.filter(v=>v<=value).length/samples.length;
-}
-
-function returnsVolatility(candles) {
-  const returns=[];
-
-  for(let i=1;i<candles.length;i++) {
-    returns.push(Math.log(candles[i].close/candles[i-1].close));
-  }
-
-  return stdDev(returns);
-}
-
 function aggregateFourHourCandles(candles) {
   const interval=4*60*60*1000;
   const groups=new Map();
@@ -476,31 +454,18 @@ function calculateSentiment(candles,ticker) {
   const now=latest.time;
   const day=86400000;
   const start24=now-day;
-  const start7=now-7*day;
   const start30=now-30*day;
 
   const last24=candles.filter(c=>c.time>=start24);
-  const last7=candles.filter(c=>c.time>=start7);
   const last30=candles.filter(c=>c.time>=start30);
   const before24=candles.filter(c=>c.time<=start24);
 
-  if(last24.length<2 || last7.length<2 ||
-     last30.length<2 || !before24.length) {
+  if(last24.length<2 || last30.length<2 || !before24.length) {
     throw new Error("Not enough historical candles. At least 30 days of data are needed.");
   }
 
   const momentum=(latest.close/before24[before24.length-1].close-1)*100;
   const momentumScore=clamp(50+50*Math.tanh(momentum/15),0,100);
-
-  const currentVol=returnsVolatility(last24);
-  const historicalVol=[];
-
-  for(let t=start30;t<start24;t+=day) {
-    const sample=candles.filter(c=>c.time>=t && c.time<t+day);
-    if(sample.length>=2) historicalVol.push(returnsVolatility(sample));
-  }
-
-  const volatilityScore=100*(1-percentileRank(currentVol,historicalVol));
 
   const currentVolume=Number(ticker.quoteVolume24h);
 
@@ -565,7 +530,6 @@ function calculateSentiment(candles,ticker) {
 
   const score=Math.round(
     momentumScore*w.momentum+
-    volatilityScore*w.volatility+
     volumeScore*w.volume+
     averagesScore*w.averages+
     drawdownScore*w.drawdown
