@@ -1,103 +1,140 @@
-export default async function handler(req, res) {
+
+const COIN_ID = "btcb2-bitcoin-blake2b";
+const API_BASE = "https://api.coinpaprika.com/v1";
+
+module.exports = async function handler(req, res) {
   if (req.method !== "GET") {
-    return res.status(405).json({
-      error: "Method not allowed"
-    });
+    res.setHeader("Allow", "GET");
+    return res.status(405).json({ success: false, error: "Method not allowed" });
   }
 
-  const candlesUrl =
-    "https://neoxa.exchange/api/exchange/candles/BTCB2_USDC";
-
-  const tickerUrl =
-    "https://neoxa.exchange/api/exchange/ticker/BTCB2_USDC";
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader(
+    "Cache-Control",
+    "public, max-age=0, s-maxage=300, stale-while-revalidate=60"
+  );
 
   try {
-    const [candlesResponse, tickerResponse] = await Promise.all([
-      fetch(candlesUrl, {
-        method: "GET",
-        headers: {
-          Accept: "application/json"
-        },
-        cache: "no-store"
-      }),
+    const startDate = new Date(Date.now() - 45 * 86400000)
+      .toISOString()
+      .slice(0, 10);
 
-      fetch(tickerUrl, {
-        method: "GET",
-        headers: {
-          Accept: "application/json"
-        },
-        cache: "no-store"
-      })
+    const tickerUrl = `${API_BASE}/tickers/${COIN_ID}`;
+    const historyUrl =
+      `${API_BASE}/tickers/${COIN_ID}/historical` +
+      `?start=${encodeURIComponent(startDate)}&interval=1d&quote=usd&limit=60`;
+
+    const [tickerResponse, historyResponse] = await Promise.all([
+      fetch(tickerUrl, { headers: { Accept: "application/json" } }),
+      fetch(historyUrl, { headers: { Accept: "application/json" } })
     ]);
 
-    const candlesBody = await candlesResponse.text();
-    const tickerBody = await tickerResponse.text();
-
-    if (!candlesResponse.ok) {
-      return res.status(candlesResponse.status).json({
-        error: "NeoxEX candles API error",
-        upstreamStatus: candlesResponse.status,
-        details: candlesBody.slice(0, 2000)
-      });
-    }
-
     if (!tickerResponse.ok) {
-      return res.status(tickerResponse.status).json({
-        error: "NeoxEX ticker API error",
-        upstreamStatus: tickerResponse.status,
-        details: tickerBody.slice(0, 2000)
-      });
-    }
-
-    let candles;
-    let ticker;
-
-    try {
-      candles = JSON.parse(candlesBody);
-      ticker = JSON.parse(tickerBody);
-    } catch (error) {
+      const details = await tickerResponse.text();
       return res.status(502).json({
-        error: "Invalid JSON received from NeoxEX",
-        details: error.message
+        success: false,
+        error: "CoinPaprika ticker request failed",
+        details: `HTTP ${tickerResponse.status}: ${details.slice(0, 500)}`
       });
     }
 
-    const quoteVolume24h = Number(
-      ticker?.ticker?.quoteVolume24h
-    );
+    if (!historyResponse.ok) {
+      const details = await historyResponse.text();
+      return res.status(502).json({
+        success: false,
+        error: "CoinPaprika historical data request failed",
+        details: `HTTP ${historyResponse.status}: ${details.slice(0, 500)}`
+      });
+    }
+
+    const tickerData = await tickerResponse.json();
+    const historyData = await historyResponse.json();
+    const usd = tickerData?.quotes?.USD;
+
+    if (!usd || !Array.isArray(historyData)) {
+      return res.status(502).json({
+        success: false,
+        error: "Unexpected CoinPaprika response format"
+      });
+    }
+
+    const candles = historyData
+      .map(point => {
+        const price = Number(point.price);
+        const volume = Number(point.volume_24h);
+        const time = Date.parse(point.timestamp);
+
+        return {
+          time,
+          open: price,
+          high: price,
+          low: price,
+          close: price,
+          volume
+        };
+      })
+      .filter(candle =>
+        Number.isFinite(candle.time) &&
+        Number.isFinite(candle.close) &&
+        candle.close > 0 &&
+        Number.isFinite(candle.volume) &&
+        candle.volume >= 0
+      )
+      .sort((a, b) => a.time - b.time);
+
+    const uniqueCandles = [];
+    const seenTimes = new Set();
+
+    for (const candle of candles) {
+      if (!seenTimes.has(candle.time)) {
+        seenTimes.add(candle.time);
+        uniqueCandles.push(candle);
+      }
+    }
+
+    if (uniqueCandles.length < 10) {
+      return res.status(503).json({
+        success: false,
+        error: "CoinPaprika has not supplied enough BTCB2 daily history",
+        details: `Received ${uniqueCandles.length} daily points; at least 10 are required.`
+      });
+    }
+
+    const currentPrice = Number(usd.price);
+    const currentVolume = Number(usd.volume_24h);
+    const change24h = Number(usd.percent_change_24h);
+    const computedAt = Date.parse(tickerData.last_updated) || Date.now();
 
     if (
-      ticker?.success !== true ||
-      !Number.isFinite(quoteVolume24h) ||
-      quoteVolume24h < 0
+      !Number.isFinite(currentPrice) ||
+      currentPrice <= 0 ||
+      !Number.isFinite(currentVolume) ||
+      currentVolume < 0
     ) {
       return res.status(502).json({
-        error: "Invalid USDC quote volume",
-        details: ticker
+        success: false,
+        error: "CoinPaprika returned invalid current market values"
       });
     }
-
-    res.setHeader("Content-Type", "application/json");
-    res.setHeader(
-      "Cache-Control",
-      "s-maxage=60, stale-while-revalidate=30"
-    );
 
     return res.status(200).json({
       success: true,
-      candles,
+      source: "CoinPaprika",
+      coinId: COIN_ID,
+      candles: uniqueCandles,
       ticker: {
-        quoteVolume24h,
-        lastPrice: Number(ticker.ticker.lastPrice),
-        trades24h: Number(ticker.ticker.trades24h),
-        computedAt: Number(ticker.ticker.computedAt)
+        quoteVolume24h: currentVolume,
+        lastPrice: currentPrice,
+        percentChange24h: Number.isFinite(change24h) ? change24h : null,
+        computedAt
       }
     });
-
   } catch (error) {
+    console.error("BLAKE SENTIMENT CoinPaprika API error:", error);
     return res.status(502).json({
-      error: "Could not connect to NeoxEX",
-      details: error.message
+      success: false,
+      error: "Unable to connect to CoinPaprika",
+      details: error.message || "Unknown upstream connection error"
     });
   }
-}
+};
