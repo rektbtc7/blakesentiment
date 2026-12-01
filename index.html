@@ -247,7 +247,7 @@ footer {
   <div class="network">BITCOIN BLAKE NETWORK</div>
 </header>
 
-<div class="market">BTCB2 / USDC MARKET SENTIMENT</div>
+<div class="market">BTCB2 / USD MARKET SENTIMENT</div>
 
 <div class="meter">
 <svg viewBox="0 0 360 230" role="img" aria-label="Bitcoin Blake market sentiment meter">
@@ -287,12 +287,12 @@ footer {
 
 <div class="details">
   <div class="detail-row">
-    <span>BTCB2 Price</span>
+    <span>BTCB2 Price (USD)</span>
     <strong id="price">--</strong>
   </div>
 
   <div class="detail-row">
-    <span>24H Volume</span>
+    <span>24H Volume (USD)</span>
     <strong id="volume">--</strong>
   </div>
 </div>
@@ -421,72 +421,35 @@ function normalizeCandles(payload) {
   return [...unique.values()];
 }
 
-function aggregateFourHourCandles(candles) {
-  const interval=4*60*60*1000;
-  const groups=new Map();
-
-  candles.forEach(c=>{
-    const bucket=Math.floor(c.time/interval)*interval;
-    if(!groups.has(bucket)) groups.set(bucket,[]);
-    groups.get(bucket).push(c);
-  });
-
-  return [...groups.entries()]
-    .filter(([time,items])=>{
-      items.sort((a,b)=>a.time-b.time);
-      return items.length===4 &&
-        items[0].time===time &&
-        items[3].time===time+3*60*60*1000;
-    })
-    .map(([time,items])=>({
-      time,
-      open:items[0].open,
-      high:Math.max(...items.map(c=>c.high)),
-      low:Math.min(...items.map(c=>c.low)),
-      close:items[items.length-1].close,
-      volume:items.reduce((sum,c)=>sum+c.volume,0)
-    }))
-    .sort((a,b)=>a.time-b.time);
-}
-
 function calculateSentiment(candles,ticker) {
-  const latest=candles[candles.length-1];
-  const now=latest.time;
   const day=86400000;
+  const now=Number(ticker.computedAt) || Date.now();
   const start24=now-day;
   const start30=now-30*day;
 
-  const last24=candles.filter(c=>c.time>=start24);
-  const last30=candles.filter(c=>c.time>=start30);
-  const before24=candles.filter(c=>c.time<=start24);
+  const last30=candles.filter(c=>c.time>=start30 && c.time<=now);
+  const previousDay=candles.filter(c=>c.time<=start24);
 
-  if(last24.length<2 || last30.length<2 || !before24.length) {
-    throw new Error("Not enough historical candles. At least 30 days of data are needed.");
+  if(candles.length<10 || last30.length<7 || !previousDay.length) {
+    throw new Error("CoinPaprika has not supplied enough daily history yet. At least 10 daily data points are needed.");
   }
 
-  const momentum=(latest.close/before24[before24.length-1].close-1)*100;
+  const livePrice=Number(ticker.lastPrice);
+  const momentumFromTicker=Number(ticker.percentChange24h);
+  const momentum=Number.isFinite(momentumFromTicker)
+    ? momentumFromTicker
+    : (livePrice/previousDay[previousDay.length-1].close-1)*100;
   const momentumScore=clamp(50+50*Math.tanh(momentum/15),0,100);
 
   const currentVolume=Number(ticker.quoteVolume24h);
 
   if(!Number.isFinite(currentVolume) || currentVolume<0) {
-    throw new Error("Invalid USDC volume received from market API");
+    throw new Error("Invalid 24 hour USD volume received from CoinPaprika");
   }
 
-  const historicalVolumes=[];
-
-  for(let t=start30;t<start24;t+=day) {
-    const sample=candles.filter(c=>c.time>=t && c.time<t+day);
-
-    if(sample.length) {
-      const dailyUSDCVolume=sample.reduce(
-        (sum,c)=>sum+(c.volume*c.close),
-        0
-      );
-
-      historicalVolumes.push(dailyUSDCVolume);
-    }
-  }
+  const historicalVolumes=last30
+    .filter(c=>c.volume>0)
+    .map(c=>c.volume);
 
   const typicalVolume=mean(historicalVolumes);
   const volumeRatio=typicalVolume>0
@@ -501,29 +464,27 @@ function calculateSentiment(candles,ticker) {
     100
   );
 
-  const fourHourCandles=aggregateFourHourCandles(candles);
+  // The old 4 hour averages represented approximately 3 and 9 days.
+  // CoinPaprika's free historical feed is daily, so use 3 and 10 daily closes.
+  const ma3Candles=candles.slice(-3);
+  const ma10Candles=candles.slice(-10);
 
-  if(fourHourCandles.length<55) {
-    throw new Error("Not enough completed 4 hour candles for moving averages. At least 55 are needed.");
-  }
+  const ma3=mean(ma3Candles.map(c=>c.close));
+  const ma10=mean(ma10Candles.map(c=>c.close));
 
-  const ma20Candles=fourHourCandles.slice(-20);
-  const ma55Candles=fourHourCandles.slice(-55);
-
-  const ma20=mean(ma20Candles.map(c=>c.close));
-  const ma55=mean(ma55Candles.map(c=>c.close));
-
-  const ma20Diff=(latest.close/ma20-1)*100;
-  const ma55Diff=(latest.close/ma55-1)*100;
+  const ma3Diff=(livePrice/ma3-1)*100;
+  const ma10Diff=(livePrice/ma10-1)*100;
 
   const averagesScore=clamp(
-    50+25*Math.tanh(ma20Diff/8)+25*Math.tanh(ma55Diff/12),
+    50+25*Math.tanh(ma3Diff/8)+25*Math.tanh(ma10Diff/12),
     0,
     100
   );
 
-  const peak=Math.max(...last30.map(c=>c.high));
-  const drawdown=(latest.close/peak-1)*100;
+  // CoinPaprika free historical ticks contain daily prices, not intraday highs.
+  // Drawdown therefore uses the highest recorded daily price in the 30 day window.
+  const peak=Math.max(...last30.map(c=>c.close));
+  const drawdown=(livePrice/peak-1)*100;
   const drawdownScore=clamp(100*(1+drawdown/50),0,100);
 
   const w=CONFIG.weights;
@@ -538,8 +499,8 @@ function calculateSentiment(candles,ticker) {
   return {
     score,
     currentVolume,
-    timestamp:Number(ticker.computedAt) || Date.now(),
-    price:Number(ticker.lastPrice) || latest.close
+    timestamp:now,
+    price:livePrice
   };
 }
 
@@ -621,16 +582,16 @@ function render(result) {
   $("price").textContent=result.price.toLocaleString("en-US",{
     minimumFractionDigits:2,
     maximumFractionDigits:8
-  })+" USDC";
+  })+" USD";
 
   $("volume").textContent=result.currentVolume.toLocaleString("en-US",{
     maximumFractionDigits:2
-  })+" USDC";
+  })+" USD";
 
   $("updated").textContent=
     "Last updated: "+new Date(result.timestamp).toLocaleString();
 
-  $("status").textContent="Market data connected";
+  $("status").textContent="CoinPaprika market data connected";
 }
 
 async function loadMarket() {
@@ -659,8 +620,8 @@ async function loadMarket() {
 
     const candles=normalizeCandles(payload.candles);
 
-    if(candles.length<100) {
-      throw new Error("API returned fewer than 100 usable candles");
+    if(candles.length<10) {
+      throw new Error("API returned fewer than 10 usable daily prices");
     }
 
     render(calculateSentiment(candles,payload.ticker));
