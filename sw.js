@@ -1,13 +1,6 @@
 
-const CACHE_NAME = "blake-sentiment-v2-coinpaprika";
-
-const APP_FILES = [
-  "/",
-  "/index.html",
-  "/manifest.webmanifest",
-  "/icon.svg",
-  "/donation-qr.png"
-];
+const CACHE_NAME = "blake-sentiment-v4-nonkyc-no-volume";
+const APP_FILES = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", event => {
   event.waitUntil(
@@ -19,49 +12,37 @@ self.addEventListener("install", event => {
 
 self.addEventListener("activate", event => {
   event.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(
-        keys
-          .filter(key => key !== CACHE_NAME)
-          .map(key => caches.delete(key))
-      ))
-      .then(() => self.clients.claim())
+    caches.keys().then(keys =>
+      Promise.all(keys.filter(key => key !== CACHE_NAME).map(key => caches.delete(key)))
+    ).then(() => self.clients.claim())
   );
 });
 
 self.addEventListener("fetch", event => {
   const request = event.request;
-
-  if (request.method !== "GET") return;
-
   const url = new URL(request.url);
 
-  if (url.origin !== self.location.origin) return;
+  if (request.method !== "GET" || url.origin !== self.location.origin) return;
 
-  // API data must always come from the network, never from an old cached
-  // Neoxa response or a stale CoinPaprika response.
+  // Always retrieve current market data from the Vercel API proxy.
+  // Never serve an old Neoxa or stale exchange response from browser cache.
   if (url.pathname.startsWith("/api/")) {
     event.respondWith(fetch(request));
     return;
   }
 
   event.respondWith(
-    fetch(request)
-      .then(async response => {
-        if (response && response.ok) {
-          try {
-            const cache = await caches.open(CACHE_NAME);
-            await cache.put(request, response.clone());
-          } catch (error) {
-            console.error("Cache update failed:", error);
-          }
-        }
-        return response;
-      })
-      .catch(() =>
-        caches.match(request).then(cached =>
-          cached || caches.match("/index.html")
-        )
-      )
+    fetch(request).then(response => {
+      if (response && response.ok) {
+        const copy = response.clone();
+        caches.open(CACHE_NAME).then(cache => cache.put(request, copy));
+      }
+      return response;
+    }).catch(async () => {
+      const cached = await caches.match(request);
+      if (cached) return cached;
+      if (request.mode === "navigate") return caches.match("./index.html");
+      return Response.error();
+    })
   );
 });
