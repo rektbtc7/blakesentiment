@@ -1,6 +1,71 @@
 
-const COIN_ID = "btcb2-bitcoin-blake2b";
-const API_BASE = "https://api.coinpaprika.com/v1";
+const API_BASE = "https://api.nonkyc.io/api/v2";
+const MARKET_SYMBOL = "BTCB2_USDT";
+const CANDLE_SYMBOL = "BTCB2/USDT";
+const CANDLE_RESOLUTION = 60;
+const CANDLE_COUNT = 800;
+
+function firstNumber(object, keys) {
+  for (const key of keys) {
+    const value = Number(object && object[key]);
+    if (object && object[key] !== undefined && object[key] !== null && Number.isFinite(value)) {
+      return value;
+    }
+  }
+  return null;
+}
+
+function unwrapTicker(payload) {
+  if (Array.isArray(payload)) return payload[0] || {};
+  return payload?.ticker || payload?.data?.ticker || payload?.data || payload?.result || payload || {};
+}
+
+function unwrapCandles(payload) {
+  if (Array.isArray(payload)) return payload;
+
+  const direct = payload?.candles || payload?.data?.candles || payload?.data || payload?.result;
+  if (Array.isArray(direct)) return direct;
+
+  // TradingView style responses use parallel arrays for candle fields.
+  const root = payload?.data && !Array.isArray(payload.data) ? payload.data : payload;
+  const times = root?.t || root?.time || root?.timestamp;
+  const opens = root?.o || root?.open;
+  const highs = root?.h || root?.high;
+  const lows = root?.l || root?.low;
+  const closes = root?.c || root?.close;
+
+  if ([times, opens, highs, lows, closes].every(Array.isArray)) {
+    return times.map((time, index) => ({
+      time,
+      open: opens[index],
+      high: highs[index],
+      low: lows[index],
+      close: closes[index]
+    }));
+  }
+
+  return null;
+}
+
+function normalizeCandle(row) {
+  if (Array.isArray(row)) {
+    return {
+      time: row[0],
+      open: row[1],
+      high: row[2],
+      low: row[3],
+      close: row[4]
+    };
+  }
+
+  return {
+    time: row.time ?? row.timestamp ?? row.t ?? row.openTime ?? row.open_time,
+    open: row.open ?? row.o,
+    high: row.high ?? row.h,
+    low: row.low ?? row.l,
+    close: row.close ?? row.c
+  };
+}
 
 module.exports = async function handler(req, res) {
   if (req.method !== "GET") {
@@ -9,132 +74,122 @@ module.exports = async function handler(req, res) {
   }
 
   res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader(
-    "Cache-Control",
-    "public, max-age=0, s-maxage=300, stale-while-revalidate=60"
-  );
+  res.setHeader("Cache-Control", "public, max-age=0, s-maxage=60, stale-while-revalidate=30");
 
   try {
-    const startDate = new Date(Date.now() - 45 * 86400000)
-      .toISOString()
-      .slice(0, 10);
+    const tickerUrl = `${API_BASE}/ticker/${MARKET_SYMBOL}`;
+    const candlesUrl = new URL(`${API_BASE}/market/candles`);
+    candlesUrl.searchParams.set("symbol", CANDLE_SYMBOL);
+    candlesUrl.searchParams.set("resolution", String(CANDLE_RESOLUTION));
+    candlesUrl.searchParams.set("countBack", String(CANDLE_COUNT));
+    candlesUrl.searchParams.set("firstDataRequest", "1");
 
-    const tickerUrl = `${API_BASE}/tickers/${COIN_ID}`;
-    const historyUrl =
-      `${API_BASE}/tickers/${COIN_ID}/historical` +
-      `?start=${encodeURIComponent(startDate)}&interval=1d&quote=usd&limit=60`;
-
-    const [tickerResponse, historyResponse] = await Promise.all([
+    const [tickerResponse, candlesResponse] = await Promise.all([
       fetch(tickerUrl, { headers: { Accept: "application/json" } }),
-      fetch(historyUrl, { headers: { Accept: "application/json" } })
+      fetch(candlesUrl.toString(), { headers: { Accept: "application/json" } })
     ]);
 
     if (!tickerResponse.ok) {
       const details = await tickerResponse.text();
       return res.status(502).json({
         success: false,
-        error: "CoinPaprika ticker request failed",
-        details: `HTTP ${tickerResponse.status}: ${details.slice(0, 500)}`
+        error: "NonKYC ticker request failed",
+        details: `HTTP ${tickerResponse.status}: ${details.slice(0, 400)}`
       });
     }
 
-    if (!historyResponse.ok) {
-      const details = await historyResponse.text();
+    if (!candlesResponse.ok) {
+      const details = await candlesResponse.text();
       return res.status(502).json({
         success: false,
-        error: "CoinPaprika historical data request failed",
-        details: `HTTP ${historyResponse.status}: ${details.slice(0, 500)}`
+        error: "NonKYC candle request failed",
+        details: `HTTP ${candlesResponse.status}: ${details.slice(0, 400)}`
       });
     }
 
-    const tickerData = await tickerResponse.json();
-    const historyData = await historyResponse.json();
-    const usd = tickerData?.quotes?.USD;
+    const tickerPayload = await tickerResponse.json();
+    const candlesPayload = await candlesResponse.json();
+    const ticker = unwrapTicker(tickerPayload);
+    const rawCandles = unwrapCandles(candlesPayload);
 
-    if (!usd || !Array.isArray(historyData)) {
+    if (!rawCandles) {
       return res.status(502).json({
         success: false,
-        error: "Unexpected CoinPaprika response format"
+        error: "Unexpected NonKYC candle response format",
+        details: JSON.stringify(candlesPayload).slice(0, 500)
       });
     }
 
-    const candles = historyData
-      .map(point => {
-        const price = Number(point.price);
-        const volume = Number(point.volume_24h);
-        const time = Date.parse(point.timestamp);
-
-        return {
-          time,
-          open: price,
-          high: price,
-          low: price,
-          close: price,
-          volume
-        };
-      })
-      .filter(candle =>
-        Number.isFinite(candle.time) &&
-        Number.isFinite(candle.close) &&
-        candle.close > 0 &&
-        Number.isFinite(candle.volume) &&
-        candle.volume >= 0
-      )
-      .sort((a, b) => a.time - b.time);
-
-    const uniqueCandles = [];
-    const seenTimes = new Set();
-
-    for (const candle of candles) {
-      if (!seenTimes.has(candle.time)) {
-        seenTimes.add(candle.time);
-        uniqueCandles.push(candle);
+    const candles = rawCandles.map(normalizeCandle).map(candle => {
+      let time;
+      if (typeof candle.time === "string" && !/^\d+(\.\d+)?$/.test(candle.time)) {
+        time = Date.parse(candle.time);
+      } else {
+        time = Number(candle.time);
       }
-    }
+      if (time > 0 && time < 100000000000) time *= 1000;
+      return {
+        time,
+        open: Number(candle.open),
+        high: Number(candle.high),
+        low: Number(candle.low),
+        close: Number(candle.close)
+      };
+    }).filter(candle =>
+      Number.isFinite(candle.time) && candle.time > 0 &&
+      Number.isFinite(candle.open) && candle.open > 0 &&
+      Number.isFinite(candle.high) && candle.high > 0 &&
+      Number.isFinite(candle.low) && candle.low > 0 &&
+      Number.isFinite(candle.close) && candle.close > 0
+    ).sort((a, b) => a.time - b.time);
 
-    if (uniqueCandles.length < 10) {
+    const unique = new Map();
+    candles.forEach(candle => unique.set(candle.time, candle));
+    const cleanCandles = [...unique.values()];
+
+    if (cleanCandles.length < 100) {
       return res.status(503).json({
         success: false,
-        error: "CoinPaprika has not supplied enough BTCB2 daily history",
-        details: `Received ${uniqueCandles.length} daily points; at least 10 are required.`
+        error: "NonKYC returned insufficient hourly BTCB2 history",
+        details: `Received ${cleanCandles.length} valid candles; 100 or more are required.`
       });
     }
 
-    const currentPrice = Number(usd.price);
-    const currentVolume = Number(usd.volume_24h);
-    const change24h = Number(usd.percent_change_24h);
-    const computedAt = Date.parse(tickerData.last_updated) || Date.now();
+    const lastPrice = firstNumber(ticker, ["last", "lastPrice", "last_price", "close", "price"]);
+    const percentChange24h = firstNumber(ticker, [
+      "percentage", "changePercent", "change_percent", "percentChange24h",
+      "percent_change_24h", "change"
+    ]);
 
-    if (
-      !Number.isFinite(currentPrice) ||
-      currentPrice <= 0 ||
-      !Number.isFinite(currentVolume) ||
-      currentVolume < 0
-    ) {
+    const computedAt = Date.parse(
+      ticker.timestamp ?? ticker.datetime ?? ticker.updatedAt ?? ticker.updated_at
+    ) || Number(ticker.timestamp) || Date.now();
+
+    if (!Number.isFinite(lastPrice) || lastPrice <= 0) {
       return res.status(502).json({
         success: false,
-        error: "CoinPaprika returned invalid current market values"
+        error: "NonKYC ticker did not provide a valid BTCB2/USDT last price",
+        details: JSON.stringify(ticker).slice(0, 500)
       });
     }
 
     return res.status(200).json({
       success: true,
-      source: "CoinPaprika",
-      coinId: COIN_ID,
-      candles: uniqueCandles,
+      source: "NonKYC.io",
+      market: MARKET_SYMBOL,
+      candles: cleanCandles,
       ticker: {
-        quoteVolume24h: currentVolume,
-        lastPrice: currentPrice,
-        percentChange24h: Number.isFinite(change24h) ? change24h : null,
+        lastPrice,
+        percentChange24h,
         computedAt
       }
     });
   } catch (error) {
-    console.error("BLAKE SENTIMENT CoinPaprika API error:", error);
+    console.error("BLAKE SENTIMENT NonKYC API error:", error);
     return res.status(502).json({
       success: false,
-      error: "Unable to connect to CoinPaprika",
-      details: error.message || "Unknown upstream connection error"
+      error: "Unable to retrieve BTCB2/USDT market data from NonKYC",
+      details: error.message || "Unknown upstream error"
     });
   }
 };
