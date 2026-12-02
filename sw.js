@@ -1,5 +1,4 @@
-
-const CACHE_NAME = "blake-sentiment-v4-nonkyc-no-volume";
+const CACHE_NAME = "blake-sentiment-v4-coinpaprika";
 const APP_FILES = ["./", "./index.html", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", event => {
@@ -24,8 +23,7 @@ self.addEventListener("fetch", event => {
 
   if (request.method !== "GET" || url.origin !== self.location.origin) return;
 
-  // Always retrieve current market data from the Vercel API proxy.
-  // Never serve an old Neoxa or stale exchange response from browser cache.
+  // API data must always come from the live server endpoint, never browser cache.
   if (url.pathname.startsWith("/api/")) {
     event.respondWith(fetch(request));
     return;
