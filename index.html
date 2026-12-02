@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -247,7 +246,7 @@ footer {
   <div class="network">BITCOIN BLAKE NETWORK</div>
 </header>
 
-<div class="market">BTCB2 / USDT MARKET SENTIMENT</div>
+<div class="market">XBT BITCOIN CLASSIC / USD MARKET SENTIMENT</div>
 
 <div class="meter">
 <svg viewBox="0 0 360 230" role="img" aria-label="Bitcoin Blake market sentiment meter">
@@ -287,13 +286,37 @@ footer {
 
 <div class="details">
   <div class="detail-row">
-    <span>BTCB2 Price</span>
+    <span>XBT Price</span>
     <strong id="price">--</strong>
+  </div>
+  <div class="detail-row">
+    <span>24H Volume</span>
+    <strong id="volume">--</strong>
+  </div>
+  <div class="detail-row">
+    <span>Momentum · 25%</span>
+    <strong id="momentumScore">--</strong>
+  </div>
+  <div class="detail-row">
+    <span>Moving Average Trend · 25%</span>
+    <strong id="averagesScore">--</strong>
+  </div>
+  <div class="detail-row">
+    <span>Volume Confirmation · 15%</span>
+    <strong id="volumeScore">--</strong>
+  </div>
+  <div class="detail-row">
+    <span>30D Market Position · 15%</span>
+    <strong id="positionScore">--</strong>
+  </div>
+  <div class="detail-row">
+    <span>ATH Drawdown · 20%</span>
+    <strong id="drawdownScore">--</strong>
   </div>
 </div>
 
 <div class="timestamp" id="updated">Waiting for market data</div>
-<div class="status" id="status">Connecting to NonKYC market data</div>
+<div class="status" id="status">Connecting to CoinPaprika market data</div>
 
 <div class="section">
   <div class="section-title">SUPPORT BLAKE SENTIMENT</div>
@@ -327,7 +350,7 @@ footer {
   </div>
 </div>
 
-<footer>BLAKE SENTIMENT · BITCOIN BLAKE · BTCB2</footer>
+<footer>BLAKE SENTIMENT · BITCOIN BLAKE · BTCB2 · DATA BY COINPAPRIKA</footer>
 
 </main>
 
@@ -336,14 +359,14 @@ footer {
 
 const CONFIG = {
   api:"/api/candles",
-  market:"BTCB2_USDT",
-  refreshMs:3600000,
+  refreshMs:600000,
   weights:{
-    momentum:0.0714285714,
-    averages:0.3571428571,
-    drawdown:0.5714285715
-  },
-  storageKey:"blake_sentiment_v1"
+    momentum:0.25,
+    averages:0.25,
+    volume:0.15,
+    position:0.15,
+    drawdown:0.20
+  }
 };
 
 const $ = id => document.getElementById(id);
@@ -351,6 +374,8 @@ const clamp = (n,min,max) => Math.max(min,Math.min(max,n));
 const mean = values => values.length
   ? values.reduce((a,b)=>a+b,0)/values.length
   : 0;
+const scoreFromChange = (percent,scale) =>
+  clamp(50+50*Math.tanh(Number(percent||0)/scale),0,100);
 
 function classify(score) {
   if(score<=20) return "EXTREME FEAR";
@@ -360,156 +385,118 @@ function classify(score) {
   return "EXTREME GREED";
 }
 
-function normalizeCandles(payload) {
-  let rows=payload;
-
-  if(!Array.isArray(rows)) {
-    rows=payload?.data?.candles ??
-      payload?.data ??
-      payload?.candles ??
-      payload?.result ??
-      payload?.results;
-  }
-
-  if(!Array.isArray(rows)) {
-    throw new Error("API response is not a candle array");
-  }
-
-  const parsed=rows.map(row=>{
-    const c=Array.isArray(row)
-      ? {
-          time:row[0],open:row[1],high:row[2],
-          low:row[3],close:row[4]
-        }
-      : {
-          time:row.time ?? row.timestamp ?? row.openTime ?? row.t,
-          open:row.open ?? row.o,
-          high:row.high ?? row.h,
-          low:row.low ?? row.l,
-          close:row.close ?? row.c
-        };
-
-    let time=Number(c.time);
-    if(time>0 && time<100000000000) time*=1000;
-
-    return {
-      time,
-      open:Number(c.open),
-      high:Number(c.high),
-      low:Number(c.low),
-      close:Number(c.close)
-    };
-  }).filter(c=>
-    Number.isFinite(c.time) && c.time>0 &&
-    Number.isFinite(c.close) && c.close>0 &&
-    Number.isFinite(c.high) &&
-    Number.isFinite(c.low)
-  );
-
-  parsed.sort((a,b)=>a.time-b.time);
-  const unique=new Map();
-  parsed.forEach(c=>unique.set(c.time,c));
-
-  return [...unique.values()];
+function calculateMomentum(ticker) {
+  const periods=[
+    {value:ticker.percentChange15m,scale:0.6,weight:0.10},
+    {value:ticker.percentChange1h,scale:1.5,weight:0.20},
+    {value:ticker.percentChange24h,scale:5,weight:0.30},
+    {value:ticker.percentChange7d,scale:15,weight:0.40}
+  ];
+  return periods.reduce((total,item)=>
+    total+scoreFromChange(item.value,item.scale)*item.weight,0);
 }
 
-function aggregateFourHourCandles(candles) {
-  const interval=4*60*60*1000;
-  const groups=new Map();
+function calculateMovingAverageScore(history,price) {
+  const prices=history.map(point=>point.price).filter(value=>value>0);
+  if(prices.length<30) {
+    throw new Error("CoinPaprika returned fewer than 30 daily price points for the moving averages");
+  }
+  const ma7=mean(prices.slice(-7));
+  const ma14=mean(prices.slice(-14));
+  const ma30=mean(prices.slice(-30));
 
-  candles.forEach(c=>{
-    const bucket=Math.floor(c.time/interval)*interval;
-    if(!groups.has(bucket)) groups.set(bucket,[]);
-    groups.get(bucket).push(c);
-  });
+  const priceVs7=scoreFromChange((price/ma7-1)*100,4);
+  const priceVs14=scoreFromChange((price/ma14-1)*100,7);
+  const priceVs30=scoreFromChange((price/ma30-1)*100,12);
+  const ma7Vs14=scoreFromChange((ma7/ma14-1)*100,3.5);
+  const ma14Vs30=scoreFromChange((ma14/ma30-1)*100,5.5);
 
-  return [...groups.entries()]
-    .filter(([time,items])=>{
-      items.sort((a,b)=>a.time-b.time);
-      return items.length===4 &&
-        items[0].time===time &&
-        items[3].time===time+3*60*60*1000;
-    })
-    .map(([time,items])=>({
-      time,
-      open:items[0].open,
-      high:Math.max(...items.map(c=>c.high)),
-      low:Math.min(...items.map(c=>c.low)),
-      close:items[items.length-1].close
-    }))
-    .sort((a,b)=>a.time-b.time);
+  const score=
+    priceVs7*0.25+
+    priceVs14*0.20+
+    priceVs30*0.20+
+    ma7Vs14*0.175+
+    ma14Vs30*0.175;
+
+  return {score,ma7,ma14,ma30};
 }
 
-function calculateSentiment(candles,ticker) {
-  const latest=candles[candles.length-1];
-  const now=latest.time;
-  const day=86400000;
-  const start24=now-day;
-  const start30=now-30*day;
-
-  const last30=candles.filter(c=>c.time>=start30);
-  const before24=candles.filter(c=>c.time<=start24);
-
-  if(last30.length<2 || !before24.length) {
-    throw new Error("Not enough historical candles. At least 30 days of data are needed.");
+function calculateVolumeScore(ticker,history,momentumScore) {
+  const previousVolumes=history
+    .slice(-8,-1)
+    .map(point=>point.volume24h)
+    .filter(value=>Number.isFinite(value)&&value>0);
+  const currentVolume=Number(ticker.volume24h);
+  if(!Number.isFinite(currentVolume)||currentVolume<=0||previousVolumes.length<3) {
+    return {score:50,average:0,ratio:null};
   }
+  const average=mean(previousVolumes);
+  if(average<=0) return {score:50,average:0,ratio:null};
+  const ratio=currentVolume/average;
+  const activity=clamp((ratio-1)/1.5,0,1);
+  const direction=Math.sign(momentumScore-50);
+  const score=clamp(50+direction*50*activity,0,100);
+  return {score,average,ratio};
+}
 
-  const momentum=(latest.close/before24[before24.length-1].close-1)*100;
-  const momentumScore=clamp(50+50*Math.tanh(momentum/15),0,100);
-
-  const fourHourCandles=aggregateFourHourCandles(candles);
-
-  if(fourHourCandles.length<55) {
-    throw new Error("Not enough completed 4 hour candles for moving averages. At least 55 are needed.");
+function calculatePositionScore(history,price) {
+  const last30=history.slice(-30).map(point=>point.price).filter(value=>value>0);
+  if(last30.length<20) {
+    throw new Error("CoinPaprika returned insufficient daily history for the 30 day range");
   }
+  const low=Math.min(...last30);
+  const high=Math.max(...last30);
+  if(high<=low) return 50;
+  return clamp((price-low)/(high-low)*100,0,100);
+}
 
-  const ma20Candles=fourHourCandles.slice(-20);
-  const ma55Candles=fourHourCandles.slice(-55);
+function calculateDrawdownScore(ticker,price) {
+  let drawdown=Number(ticker.percentFromAth);
+  if(!Number.isFinite(drawdown)) {
+    const ath=Number(ticker.athPrice);
+    drawdown=ath>0?(price/ath-1)*100:0;
+  }
+  return clamp(100+(drawdown*(100/60)),0,100);
+}
 
-  const ma20=mean(ma20Candles.map(c=>c.close));
-  const ma55=mean(ma55Candles.map(c=>c.close));
+function calculateSentiment(payload) {
+  const ticker=payload.ticker;
+  const history=payload.history;
+  const price=Number(ticker.lastPrice);
+  if(!Number.isFinite(price)||price<=0) throw new Error("CoinPaprika returned an invalid XBT price");
+  if(!Array.isArray(history)||history.length<30) throw new Error("CoinPaprika returned insufficient historical data");
 
-  const ma20Diff=(latest.close/ma20-1)*100;
-  const ma55Diff=(latest.close/ma55-1)*100;
-
-  const averagesScore=clamp(
-    50+25*Math.tanh(ma20Diff/8)+25*Math.tanh(ma55Diff/12),
-    0,
-    100
-  );
-
-  const peak=Math.max(...last30.map(c=>c.high));
-  const drawdown=(latest.close/peak-1)*100;
-  const drawdownScore=clamp(100*(1+drawdown/50),0,100);
-
+  const momentum=calculateMomentum(ticker);
+  const averages=calculateMovingAverageScore(history,price);
+  const volume=calculateVolumeScore(ticker,history,momentum);
+  const position=calculatePositionScore(history,price);
+  const drawdown=calculateDrawdownScore(ticker,price);
   const w=CONFIG.weights;
-
   const score=Math.round(
-    momentumScore*w.momentum+
-    averagesScore*w.averages+
-    drawdownScore*w.drawdown
+    momentum*w.momentum+
+    averages.score*w.averages+
+    volume.score*w.volume+
+    position*w.position+
+    drawdown*w.drawdown
   );
 
   return {
     score,
-    timestamp:Number(ticker.computedAt) || Date.now(),
-    price:Number(ticker.lastPrice) || latest.close
+    price,
+    volume24h:Number(ticker.volume24h)||0,
+    timestamp:Date.parse(ticker.computedAt)||Date.now(),
+    components:{momentum,averages:averages.score,volume:volume.score,position,drawdown},
+    movingAverages:averages,
+    volumeRatio:volume.ratio
   };
 }
 
 function updateMeter(score) {
   const angle=-90+(score/100)*180;
-
-  $("needle").setAttribute(
-    "transform",
-    `rotate(${angle} 180 185)`
-  );
-
+  $("needle").setAttribute("transform",`rotate(${angle} 180 185)`);
   $("score").textContent=score;
-
   const category=classify(score);
   $("classification").textContent=category;
-
   const colors={
     "EXTREME FEAR":"#b94d42",
     "FEAR":"#d18b4c",
@@ -517,140 +504,102 @@ function updateMeter(score) {
     "GREED":"#9eae60",
     "EXTREME GREED":"#479b70"
   };
-
   $("classification").style.fill=colors[category];
 }
 
-function updateDirection(score,timestamp) {
-  let history=[];
-
-  try {
-    history=JSON.parse(localStorage.getItem(CONFIG.storageKey)||"[]");
-  } catch(_) {}
-
-  const hour=Math.floor(timestamp/3600000);
+function updateDirection(score) {
   const icon=$("directionIcon");
-
-  let previous=history.length?history[history.length-1]:null;
-
-  if(!previous || previous.hour!==hour) {
-    history.push({hour,score});
-    history=history.slice(-48);
-
-    try {
-      localStorage.setItem(CONFIG.storageKey,JSON.stringify(history));
-    } catch(_) {}
-
-    previous=history.length>1?history[history.length-2]:null;
-  }
-
-  if(!previous) {
-    icon.textContent="→";
-    icon.className="direction-icon stable";
-    $("directionText").textContent="No trend yet";
-    return;
-  }
-
-  const change=score-previous.score;
-
-  if(change>2) {
+  if(score>55) {
     icon.textContent="↑";
     icon.className="direction-icon up";
-    $("directionText").textContent="Improving";
-  } else if(change<-2) {
+    $("directionText").textContent="Bullish sentiment";
+  } else if(score<45) {
     icon.textContent="↓";
     icon.className="direction-icon down";
-    $("directionText").textContent="Declining";
+    $("directionText").textContent="Bearish sentiment";
   } else {
     icon.textContent="→";
     icon.className="direction-icon stable";
-    $("directionText").textContent="Unchanged";
+    $("directionText").textContent="Neutral sentiment";
   }
+}
+
+function formatPrice(value) {
+  return Number(value).toLocaleString("en-US",{
+    minimumFractionDigits:2,
+    maximumFractionDigits:8
+  });
+}
+
+function formatVolume(value) {
+  return "$"+Number(value).toLocaleString("en-US",{
+    notation:"compact",
+    maximumFractionDigits:2
+  });
 }
 
 function render(result) {
   updateMeter(result.score);
-  updateDirection(result.score,result.timestamp);
-
-  $("price").textContent=result.price.toLocaleString("en-US",{
-    minimumFractionDigits:2,
-    maximumFractionDigits:8
-  })+" USDT";
-
-  $("updated").textContent=
-    "Last updated: "+new Date(result.timestamp).toLocaleString();
-
-  $("status").textContent="NonKYC market data connected";
+  updateDirection(result.score);
+  $("price").textContent="$"+formatPrice(result.price)+" USD";
+  $("volume").textContent=formatVolume(result.volume24h);
+  $("momentumScore").textContent=Math.round(result.components.momentum)+" / 100";
+  $("averagesScore").textContent=Math.round(result.components.averages)+" / 100";
+  $("volumeScore").textContent=Math.round(result.components.volume)+" / 100";
+  $("positionScore").textContent=Math.round(result.components.position)+" / 100";
+  $("drawdownScore").textContent=Math.round(result.components.drawdown)+" / 100";
+  $("updated").textContent="CoinPaprika update: "+new Date(result.timestamp).toLocaleString();
+  $("status").textContent="CoinPaprika XBT Bitcoin Classic data connected · No browser data stored";
 }
 
 async function loadMarket() {
-  $("status").textContent="Updating market data...";
-
+  $("status").textContent="Updating CoinPaprika market data...";
   try {
     const response=await fetch(CONFIG.api,{cache:"no-store"});
-
     if(!response.ok) {
       let message="Market API returned HTTP "+response.status;
-
       try {
         const errorData=await response.json();
-        if(errorData.details) message+=": "+errorData.details;
-        else if(errorData.error) message+=": "+errorData.error;
+        if(errorData.details) message+=" · "+errorData.details;
+        else if(errorData.error) message+=" · "+errorData.error;
       } catch(_) {}
-
       throw new Error(message);
     }
-
     const payload=await response.json();
-
-    if(payload?.success!==true || !payload?.ticker || !payload?.candles) {
-      throw new Error("Unexpected market API response");
+    if(payload?.success!==true||!payload?.ticker||!Array.isArray(payload?.history)) {
+      throw new Error("Unexpected CoinPaprika API response");
     }
-
-    const candles=normalizeCandles(payload.candles);
-
-    if(candles.length<100) {
-      throw new Error("API returned fewer than 100 usable candles");
-    }
-
-    render(calculateSentiment(candles,payload.ticker));
-
+    render(calculateSentiment(payload));
   } catch(error) {
-    console.error("BLAKE SENTIMENT market data error:",error);
+    console.error("BLAKE SENTIMENT CoinPaprika error:",error);
     $("status").textContent="Market data unavailable: "+error.message;
   }
 }
 
 $("copyDonation").addEventListener("click",async()=>{
   const address=$("donationAddress").textContent.trim();
-
   try {
     await navigator.clipboard.writeText(address);
     $("copyStatus").textContent="Address copied";
   } catch(_) {
-    $("copyStatus").textContent=
-      "Clipboard unavailable. Copy the address manually.";
+    $("copyStatus").textContent="Clipboard unavailable. Copy the address manually.";
   }
 });
 
 let deferredPrompt=null;
 const installButton=$("installButton");
-
 window.addEventListener("beforeinstallprompt",event=>{
   event.preventDefault();
   deferredPrompt=event;
   installButton.style.display="block";
 });
-
 installButton.addEventListener("click",async()=>{
   if(!deferredPrompt) return;
-
   deferredPrompt.prompt();
   await deferredPrompt.userChoice;
   deferredPrompt=null;
   installButton.style.display="none";
 });
-
 window.addEventListener("appinstalled",()=>{
   installButton.style.display="none";
 });
